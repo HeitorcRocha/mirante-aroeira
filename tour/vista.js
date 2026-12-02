@@ -11,7 +11,7 @@
    laje, Y = altura.
    ========================================================================== */
 import * as THREE from "three";
-import { buildCity, hillHeight, CITY } from "./city.js";
+import { cityOf, hillHeight, CITY } from "./city.js";
 import { clamp, lerp, smooth } from "./common.js";
 
 export const VISTA = Object.freeze({
@@ -335,7 +335,7 @@ function paintGround(city, half, size) {
  *        chama esconde os lisos); light pede texturas menores (celular)
  */
 export function createCityLayer({ tower, center, neighbors = [], maxAnisotropy = 1, light = false }) {
-  const city = buildCity(tower);
+  const city = cityOf(tower);                     // a mesma do sol das unidades (tour/unitsun.js)
   const trash = [];
   const keep = (x) => { trash.push(x); return x; };
   const group = new THREE.Group();

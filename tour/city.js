@@ -151,6 +151,18 @@ export function terrainHeight(city, x, y) {
 
 /* --------------------------------------------------------------- cidade -- */
 
+// A cidade leva algumas dezenas de milissegundos para ser sorteada e é sempre
+// a mesma: uma por torre basta, dividida entre a vista da varanda e o sol das
+// unidades (tour/unitsun.js). Quem usa não pode alterá-la.
+const cities = new WeakMap();
+
+/** A cidade da torre, sorteada uma vez só (buildCity com a semente padrão). */
+export function cityOf(tower) {
+  let c = cities.get(tower);
+  if (!c) cities.set(tower, (c = buildCity(tower)));
+  return c;
+}
+
 /**
  * @param {object} tower  data/tower.js
  * @param {{ seed?: number }} [opts]

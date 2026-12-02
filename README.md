@@ -65,7 +65,21 @@ No painel ficam:
   "Apartamento inteiro" volta à vista inicial;
 - o controle de luz: hora e mês do sol, e as luzes da casa (liga e desliga,
   cor branca ou amarela). É um ponto de luz por ambiente, dois nos ambientes
-  compridos (`lightSpots` em `tour/geometry.js`), sem sombra.
+  compridos (`lightSpots` em `tour/geometry.js`), sem sombra. Na maquete o
+  teto é invisível mas faz sombra: o sol só entra pelos vidros, como num
+  apartamento de verdade.
+
+**O sol de uma unidade (`tour.html?unidade=1602`).** Vindo da ficha do
+espelho, o tour mostra o apartamento como ele é na torre, e não a planta-tipo:
+a planta é espelhada se a unidade é espelhada e o norte é o que põe a varanda
+na fachada dela (a geometria não gira; mudam o sol e a bússola). Entram também
+os brises e as divisórias da fachada, que fazem sombra, e os prédios, árvores e
+morros em volta, vistos do andar da unidade: quando o sol passa atrás deles, a
+luz direta some e o texto do controle avisa. Os vizinhos são os da cidade
+fictícia da vista da varanda, então essa sombra é ilustrativa. Uma faixa no
+painel diz de qual apartamento é o sol. Com `?unidade=` a planta é a da
+unidade, mesmo que `?planta=` diga outra; trocar de planta no seletor volta à
+planta-tipo. As contas ficam em `tour/unitsun.js`.
 
 | Arquivo | O que é |
 |---|---|
@@ -73,6 +87,7 @@ No painel ficam:
 | `tour/geometry.js` | Planta -> paredes, janelas, portas, móveis, colisão, caminhos e pontos de luz. Sem three.js, roda no Node |
 | `tour/minimap.js` | O SVG do mini-mapa e a conta da vista de topo de um ambiente. Sem three.js, roda no Node |
 | `tour/sun.js` | Posição do sol por mês e hora (latitude -23,5°). Sem three.js |
+| `tour/unitsun.js` | O sol de uma unidade: planta espelhada e orientada como na torre, brises e divisórias da fachada, e o horizonte de prédios e morros visto de cada andar. Sem three.js, roda no Node |
 | `tour/tour.js` | A cena em three.js, a câmera e os controles |
 | `vendor/three/` | three.js copiado de `node_modules`, carregado pelo import map de `tour.html` |
 
@@ -161,9 +176,11 @@ andar, medidas iguais às da planta):
 node -e "import('./data/tower.js').then(async ({tower}) => { const {plans} = await import('./data/plans.js'); const t = await import('./tour/tower.js'); console.log(t.checkTower(tower, plans)); })"
 ```
 
-As horas de sol da ficha valem para a fachada (sol acima do horizonte e à
-frente dela), somadas nas marcas do controle de sol. Não contam a sombra de
-vizinhos nem a da laje de cima sobre a varanda.
+As horas de sol da ficha valem para a fachada (sol acima do horizonte, à
+frente dela e acima dos prédios em volta, vistos daquele andar), somadas nas
+marcas do controle de sol. Não contam a laje de cima sobre a varanda, que o
+tour 3D da unidade mostra. "Entrar no tour 3D" abre o tour já na unidade
+(`tour.html?planta=…&unidade=…`).
 
 ## Trocar pelos dados reais
 

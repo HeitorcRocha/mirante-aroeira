@@ -17,6 +17,9 @@ import { plans, fmtArea } from "../data/plans.js";
 import { buildModel, collides, slideMove, findPath, pathLength, roomAt, lightSpots, DIM } from "./geometry.js";
 import { minimapSvg, viewWedge, topDownPose } from "./minimap.js";
 import { sunPosition, sunDirection } from "./sun.js";
+import { tower } from "../data/tower.js";
+import { unitCardinal } from "./tower.js";
+import { unitPlan, facadeShades, unitHorizon, horizonAt } from "./unitsun.js";
 // contas e textos que o espelho de vendas (espelho.js) também usa
 import {
   clamp, lerp, smooth, ease, cssVar, reduceMotion, coarsePointer,
@@ -34,7 +37,7 @@ const ui = {
   minimap: $("t-minimap"),
   lights: $("t-lights"), lightBranca: $("t-light-branca"), lightAmarela: $("t-light-amarela"),
   hour: $("t-hour"), month: $("t-month"), hourOut: $("t-hour-out"), sunOut: $("t-sun-out"),
-  espelho: $("t-espelho"),
+  espelho: $("t-espelho"), unit: $("t-unit"),
 };
 
 const BRAND = "Mirante Aroeira";
@@ -45,10 +48,19 @@ const FOV = { [MAQUETE]: 40, [CAMINHAR]: 68 };
 // aparecer ao meio-dia.
 const LAMP_COLORS = { amarela: 0xffc58a, branca: 0xf4f1ff };
 const LAMP_POWER = 5.5;
+// Sol direto e luz difusa do céu (de dia), por modo. Dentro de casa a mancha
+// de sol é bem mais clara que o resto: com a difusa forte demais, o sol que
+// entra pela janela some e todas as unidades parecem iguais.
+const LIGHT = { sun: 5, diffuse: { [MAQUETE]: [0.6, 1.1], [CAMINHAR]: [0.55, 1.4] } };
+// De dia o olho se acostuma com a claridade e as lâmpadas quase não aparecem.
+const LAMP_DAY = 0.3;
 
 /* ------------------------------------------------------------- estado -- */
 const state = {
   plan: null, model: null, world: null,
+  unit: null,             // unidade da torre (?unidade=): o sol e as sombras são os dela
+  horizon: null,          // perfil do que tapa o sol em volta da unidade (tour/unitsun.js)
+  sunHidden: false,       // o sol está atrás dos prédios vizinhos agora?
   mode: MAQUETE,
   hour: 10, month: 6,
   lights: false,          // luzes da casa acesas?
@@ -66,6 +78,13 @@ let renderer = null;
 function planFromUrl() {
   const id = new URLSearchParams(location.search).get("planta");
   return plans.find((p) => p.id === id) || plans[0];
+}
+
+/** A unidade do endereço (?unidade=1302), como no espelho: só dígitos e só se existir. */
+function unitFromUrl() {
+  const raw = new URLSearchParams(location.search).get("unidade") || "";
+  const id = /^\d{3,4}$/.test(raw) ? Number(raw) : NaN;
+  return tower.units.find((u) => u.id === id) || null;
 }
 
 /* ====================================================================== */
@@ -256,7 +275,7 @@ function start() {
   }
 
   /** Monta o grupo three.js de um modelo. Tudo o que aloca fica em trash. */
-  function buildWorld(model) {
+  function buildWorld(model, shades = []) {
     const group = new THREE.Group();
     const trash = [];                              // geometrias, materiais, texturas
     const keep = (x) => { trash.push(x); return x; };
@@ -289,6 +308,10 @@ function start() {
       leaf: std(0x4f6f49, { roughness: 0.9 }),
       pot: std(0xc8b8a2, { roughness: 0.8 }),
       mirror: std(0xd3dde2, { roughness: 0.08, metalness: 0.3 }),
+      brise: std(0x6e5541, { roughness: 0.55, metalness: 0.15 }),     // o bronze dos brises da torre
+      // teto invisível na maquete: não pinta nada, mas faz sombra, para o sol
+      // entrar só pelos vidros como num apartamento de verdade
+      shadowOnly: keep(new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false })),
     };
 
     /* peças iguais viram instâncias: uma chamada de desenho por material */
@@ -316,6 +339,7 @@ function start() {
     for (const g of model.glass) put("box", M.glass, fromBox(g));
     for (const r of model.rails) put("box", r.part === "vidro" ? M.glass : M.frame, fromBox(r));
     for (const d of model.doors) put("box", d.entry ? M.entry : M.door, fromBox(d));
+    for (const b of shades) put("box", M.brise, fromBox(b));      // brises e divisórias da fachada da unidade
 
     const B = model.bounds;
     put("box", M.slab, fromBox({ ...B, z0: -0.3, z1: 0 }));
@@ -388,7 +412,7 @@ function start() {
     ceiling.position.set((B.x0 + B.x1) / 2, model.height + 0.075, (B.y0 + B.y1) / 2);
     ceiling.scale.set(B.x1 - B.x0, 0.15, B.y1 - B.y0);
     ceiling.castShadow = true;
-    ceiling.visible = false;
+    ceiling.material = M.shadowOnly;
     group.add(ceiling);
 
     /* luzes da casa: um ponto de luz por trecho de ambiente (lightSpots), sem
@@ -424,7 +448,8 @@ function start() {
     return {
       group, ceiling, center, radius, lamps, fixtures, fixtureMat,
       /** Teto e luminárias aparecem e somem juntos. */
-      setCeiling(v) { ceiling.visible = v; fixtures.visible = v; },
+      // Na maquete o teto continua lá, só que invisível: ainda faz sombra.
+      setCeiling(v) { ceiling.material = v ? M.ceiling : M.shadowOnly; fixtures.visible = v; },
       tall: model.colliders.filter((c) => c.tall),   // o que tapa a visão na altura dos olhos
       dispose() {
         scene.remove(group);
@@ -435,15 +460,24 @@ function start() {
 
   /* ====================================================== planta ativa == */
 
-  function loadPlan(plan, { push = false } = {}) {
+  /**
+   * @param {object} plan  planta de data/plans.js
+   * @param {{ push?: boolean, unit?: object | null }} [opts]  unit: unidade da
+   *        torre; com ela a planta é espelhada e orientada como na unidade, e
+   *        entram as sombras da fachada e dos vizinhos (tour/unitsun.js)
+   */
+  function loadPlan(plan, { push = false, unit = null } = {}) {
     tweens.clear();
     orbitFlight = null;
     flying = false;
     if (state.world) state.world.dispose();        // libera geometria, material e textura
 
+    const placed = unit && unit.plan === plan.id ? unitPlan(tower, unit, plans) : null;
+    state.unit = placed ? unit : null;
+    state.horizon = placed ? unitHorizon(tower, plans, unit) : null;
     state.plan = plan;
-    state.model = buildModel(plan);
-    state.world = buildWorld(state.model);
+    state.model = buildModel(placed || plan);
+    state.world = buildWorld(state.model, placed ? facadeShades(placed) : []);
     scene.add(state.world.group);
     state.focus = -1;
     state.topRoom = -1;
@@ -453,15 +487,20 @@ function start() {
     state.walk.path = null;
     marker.visible = false;
 
-    document.title = `Tour 3D · ${plan.title}, ${fmtArea(plan.area)} · ${BRAND}`;
+    const u = state.unit;
+    document.title = u
+      ? `Tour 3D · Apartamento ${u.id}, ${plan.title} · ${BRAND}`
+      : `Tour 3D · ${plan.title}, ${fmtArea(plan.area)} · ${BRAND}`;
     ui.title.textContent = plan.title;
     ui.area.textContent = fmtArea(plan.area);
     ui.plan.value = plan.id;
-    // o espelho de vendas abre já filtrado pela tipologia que está no tour
-    ui.espelho.href = "espelho.html?planta=" + encodeURIComponent(plan.id);
+    paintUnit();
+    // o espelho de vendas volta para a mesma unidade, ou abre filtrado pela tipologia
+    ui.espelho.href = u ? `espelho.html?unidade=${u.id}` : "espelho.html?planta=" + encodeURIComponent(plan.id);
     if (push) {
       const url = new URL(location.href);
       url.searchParams.set("planta", plan.id);
+      if (u) url.searchParams.set("unidade", String(u.id)); else url.searchParams.delete("unidade");
       history.replaceState(null, "", url);
     }
     paintRoomList();
@@ -804,9 +843,15 @@ function start() {
     const up = pos.elevation > 0;
     const day = daylight(pos.elevation);            // 0 = noite, 1 = dia claro
     const walking = state.mode === CAMINHAR;
+    // Atrás dos prédios vizinhos (só com unidade). "Escondido" segue a mesma
+    // regra da ficha do espelho (facadeSunlit: sol até a linha dos prédios);
+    // a luz some aos poucos, 1° para cada lado dessa linha, para não piscar.
+    const horizon = state.horizon ? horizonAt(state.horizon, pos.azimuth) : 0;
+    const clear = state.horizon ? smooth(horizon - 1, horizon + 1, pos.elevation) : 1;
+    state.sunHidden = !!state.horizon && up && pos.elevation <= horizon;
 
-    sun.visible = up;
-    sun.intensity = 3.3 * sunStrength(pos.elevation);
+    sun.visible = up && clear > 0;
+    sun.intensity = LIGHT.sun * sunStrength(pos.elevation) * clear;
     sunColor(pos.elevation, sun.color);
     sun.target.position.copy(world.center);
     sun.position.set(dx, Math.max(dy, 0.02), dz).multiplyScalar(world.radius * 2.5).add(world.center);
@@ -817,9 +862,10 @@ function start() {
 
     // Luz difusa: à noite cai e esfria, mas nunca deixa a cena preta. Quem
     // ilumina a casa à noite são as luzes da casa (applyLights), não ela. Com
-    // teto (caminhar) o interior depende mais dela, então é mais forte.
+    // o teto o interior depende mais dela. Na maquete o teto é invisível mas
+    // faz sombra (o sol só entra pelos vidros), então ela também sobe de dia.
     hemi.color.lerpColors(HEMI_NIGHT, HEMI_DAY, day);
-    hemi.intensity = lerp(walking ? 0.55 : 0.6, walking ? 2.5 : 1.55, day);
+    hemi.intensity = lerp(...LIGHT.diffuse[state.mode], day);
     fillA.intensity = lerp(0.16, 0.6, day);
     fillB.intensity = lerp(0.1, 0.32, day);
 
@@ -830,13 +876,27 @@ function start() {
       scene.background.copy(CANVAS_COLOR);
     }
 
+    state.day = day;
+    setLampLevels();
     renderer.shadowMap.needsUpdate = true;
     invalidate();
 
     const { hora, texto, frase } = describeSun(pos, state.hour, state.month);
+    const hidden = state.sunHidden ? " Escondido atrás dos prédios vizinhos: sem sol direto." : "";
     ui.hourOut.textContent = hora;
-    ui.sunOut.textContent = frase;
-    ui.hour.setAttribute("aria-valuetext", `${hora}. ${texto}`);
+    ui.sunOut.textContent = frase + hidden;
+    ui.hour.setAttribute("aria-valuetext", `${hora}. ${texto}${hidden}`);
+  }
+
+  /** Faixa que diz de qual unidade é o sol, ou nada na planta-tipo. */
+  function paintUnit() {
+    const u = state.unit;
+    ui.unit.hidden = !u;
+    if (!u) return;
+    ui.unit.textContent = "";
+    const strong = document.createElement("strong");
+    strong.textContent = `Apartamento ${u.id}`;
+    ui.unit.append(strong, ` · ${u.floor}º andar · varanda a ${unitCardinal(tower, u)}. O sol, a sombra da fachada e a dos prédios ao redor são os desta unidade. A cidade ao redor é ilustrativa.`);
   }
 
   /* ----------------------------------------------- interface (painel) -- */
@@ -986,16 +1046,22 @@ function start() {
   function applyLights() {
     const world = state.world;
     const color = LAMP_COLORS[state.lightColor] ?? LAMP_COLORS.amarela;
-    for (const lamp of world.lamps) {
-      lamp.color.set(color);
-      lamp.intensity = state.lights ? lamp.userData.power : 0;
-    }
+    for (const lamp of world.lamps) lamp.color.set(color);
     world.fixtureMat.emissive.set(color);
-    world.fixtureMat.emissiveIntensity = state.lights ? 1.6 : 0;
+    setLampLevels();
     ui.lights.setAttribute("aria-pressed", String(state.lights));
     ui.lightBranca.setAttribute("aria-pressed", String(state.lightColor === "branca"));
     ui.lightAmarela.setAttribute("aria-pressed", String(state.lightColor === "amarela"));
     invalidate();
+  }
+
+  /** Intensidade das lâmpadas: acesas ou não, e mais fracas de dia (o olho acostumado à claridade). */
+  function setLampLevels() {
+    const world = state.world;
+    if (!world) return;
+    const k = state.lights ? lerp(1, LAMP_DAY, state.day ?? 0) : 0;
+    for (const lamp of world.lamps) lamp.intensity = lamp.userData.power * k;
+    world.fixtureMat.emissiveIntensity = state.lights ? 1.6 : 0;
   }
 
   ui.lights.addEventListener("click", () => { state.lights = !state.lights; applyLights(); });
@@ -1047,6 +1113,7 @@ function start() {
 
   ui.plan.addEventListener("change", () => {
     const plan = plans.find((p) => p.id === ui.plan.value);
+    // outra planta não é mais esta unidade: volta para a planta-tipo
     if (plan && plan !== state.plan) loadPlan(plan, { push: true });
   });
 
@@ -1154,7 +1221,13 @@ function start() {
   fillMonths(ui.month, state.month);
   ui.hour.value = String(state.hour);
 
-  loadPlan(planFromUrl());
+  {
+    // com ?unidade= a planta é a da unidade, mesmo que ?planta= diga outra
+    const unit = unitFromUrl();
+    const plan = unit ? plans.find((p) => p.id === unit.plan) : planFromUrl();
+    // ?unidade= inválido também sai do endereço (push reescreve a URL)
+    loadPlan(plan, { unit, push: !!unit || new URLSearchParams(location.search).has("unidade") });
+  }
   ui.status.hidden = true;
   // Só leitura, para inspeção e testes no navegador (como window.MiranteAroeira na landing).
   window.MiranteTour = {
@@ -1169,6 +1242,13 @@ function start() {
       return { pos: v(camera.position), target: v(controls.target), dir: v(camera.getWorldDirection(new THREE.Vector3())) };
     },
     get lights() { return { on: state.lights, color: state.lightColor, count: state.world.lamps.length }; },
+    // unidade da torre em uso (null na planta-tipo), norte usado no sol e se o sol está atrás dos vizinhos
+    get unit() { return state.unit ? state.unit.id : null; },
+    get north() { return state.model.north; },
+    get sun() {
+      const d = sun.position.clone().sub(sun.target.position).normalize();
+      return { visible: sun.visible, intensity: Math.round(sun.intensity * 1000) / 1000, hidden: state.sunHidden, dir: [d.x, d.y, d.z].map((n) => Math.round(n * 1000) / 1000) };
+    },
   };
   document.body.classList.add("is-ready");
 }
@@ -1356,7 +1436,9 @@ if (!started) {
   ui.hint.hidden = true;
   ui.panel.hidden = true;
   ui.fallback.hidden = false;
-  const plan = planFromUrl();
+  // vindo de uma unidade do espelho, a planta é a dela
+  const unit = unitFromUrl();
+  const plan = (unit && plans.find((p) => p.id === unit.plan)) || planFromUrl();
   ui.plan.value = plan.id;
   document.title = `Tour 3D · ${plan.title}, ${fmtArea(plan.area)} · ${BRAND}`;
   ui.plan.addEventListener("change", () => { location.search = "?planta=" + encodeURIComponent(ui.plan.value); });

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { tower } from "../data/tower.js";
 import { plans } from "../data/plans.js";
 import { countUnits, unitSunHours, unitSunlit, buildTower } from "../tour/tower.js";
+import { unitHorizon, horizonAt } from "../tour/unitsun.js";
 import { sunPosition, formatHour, MONTHS } from "../tour/sun.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -173,7 +174,8 @@ test("navegador: clicar numa célula seleciona (ARIA, ficha, MiranteEspelho.sele
     assert.match(await page.title(), /1302/);
     assert.equal(new URL(page.url()).searchParams.get("unidade"), "1302");
     assert.match(await page.locator("#e-resumo").innerText(), /1302/);
-    assert.match((await page.locator("#e-f-tour").getAttribute("href")), /^tour\.html\?planta=tres-suites$/);
+    // o tour abre na própria unidade, para o sol ser o dela
+    assert.match((await page.locator("#e-f-tour").getAttribute("href")), /^tour\.html\?planta=tres-suites&unidade=1302$/);
     assert.match((await page.locator("#e-f-visita").getAttribute("href")), /^index\.html\?planta=tres-suites#visita$/);
     // outra célula: a anterior solta, só uma fica marcada
     await cel(page, 201).click();
@@ -182,7 +184,7 @@ test("navegador: clicar numa célula seleciona (ARIA, ficha, MiranteEspelho.sele
     assert.equal((await estado(page)).selected, 201);
     assert.equal(await page.locator("#e-f-tipo").innerText(), "Studio");
     assert.equal(new URL(page.url()).searchParams.get("unidade"), "201");
-    assert.match((await page.locator("#e-f-tour").getAttribute("href")), /planta=studio$/);
+    assert.match((await page.locator("#e-f-tour").getAttribute("href")), /planta=studio&unidade=201$/);
   });
 });
 
@@ -250,7 +252,7 @@ test("navegador: unidade vendida não oferece 'Agendar visita'; disponível e re
       await cel(page, u.id).click();
       assert.equal(await page.locator("#e-f-visita").isVisible(), true, `unidade ${u.id} (${u.status}) sem 'Agendar visita'`);
       assert.equal(await page.locator("#e-f-visita").getAttribute("href"), `index.html?planta=${u.plan}#visita`);
-      assert.equal(await page.locator("#e-f-tour").getAttribute("href"), `tour.html?planta=${u.plan}`);
+      assert.equal(await page.locator("#e-f-tour").getAttribute("href"), `tour.html?planta=${u.plan}&unidade=${u.id}`);
     }
     // voltar a uma vendida esconde de novo (o estado não vaza entre unidades)
     await cel(page, vendida.id).click();
@@ -268,7 +270,7 @@ test("navegador: os links da ficha levam à planta certa em todas as tipologias"
     for (const p of plans) {
       const u = tower.units.find((x) => x.plan === p.id && x.status !== "vendida");
       await cel(page, u.id).click();
-      assert.equal(await page.locator("#e-f-tour").getAttribute("href"), `tour.html?planta=${p.id}`);
+      assert.equal(await page.locator("#e-f-tour").getAttribute("href"), `tour.html?planta=${p.id}&unidade=${u.id}`);
       assert.equal(await page.locator("#e-f-visita").getAttribute("href"), `index.html?planta=${p.id}#visita`);
     }
   });
@@ -386,14 +388,18 @@ test("navegador: escolher uma unidade tira a vista pronta; escolher a vista de n
 test("navegador: mudar hora e mês atualiza a ficha (horas de sol e 'agora')", { timeout: 90000 }, async (t) => {
   await comPagina(t, "", {}, async ({ page }) => {
     const frente = byId(1301), fundos = byId(1302);
+    // a ficha desconta a sombra dos prédios ao redor, vista do andar da unidade
+    const hz = (u) => { const p = unitHorizon(tower, plans, u); return (az) => horizonAt(p, az); };
     const sol = (u, mes) => {
-      const h = unitSunHours(tower, u, mes);
+      const h = unitSunHours(tower, u, mes, hz(u));
       return h > 0 ? `${formatHour(h)} de sol direto em ${MONTHS[mes - 1]}` : `Sem sol direto em ${MONTHS[mes - 1]}`;
     };
     const agora = (u, mes, hora) => {
       const s = sunPosition({ month: mes, hour: hora });
       const h = formatHour(hora);
-      return unitSunlit(tower, u, s) ? `Sol direto na fachada às ${h}` : s.elevation > 0 ? `Fachada na sombra às ${h}` : `Sol abaixo do horizonte às ${h}`;
+      return unitSunlit(tower, u, s, hz(u)) ? `Sol direto na fachada às ${h}`
+        : unitSunlit(tower, u, s) ? `Fachada na sombra dos prédios vizinhos às ${h}`
+        : s.elevation > 0 ? `Fachada na sombra às ${h}` : `Sol abaixo do horizonte às ${h}`;
     };
     const confere = async (u, mes, hora) => {
       assert.equal(await page.locator("#e-f-sol").innerText(), sol(u, mes), `sol de ${u.id} em ${MONTHS[mes - 1]}`);
@@ -568,5 +574,17 @@ test("navegador: tela de celular abre sem erro, com a gaveta e os 62 botões", {
     assert.equal(await page.getAttribute("#e-drawer", "aria-expanded"), "false");
     const sobra = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(sobra <= 1, `rolagem horizontal na página: ${sobra}px`);
+  });
+});
+
+test("navegador: no 3º andar, em abril às 6h30, a ficha diz que os prédios vizinhos tapam o sol", { timeout: 60000 }, async (t) => {
+  // texto escrito à mão (não recalculado com as mesmas funções da página)
+  await comPagina(t, "", {}, async ({ page }) => {
+    await cel(page, 302).click();
+    await page.selectOption("#e-month", "4");
+    await page.locator("#e-hour").fill("6.5");
+    assert.equal(await page.locator("#e-f-agora").innerText(), "Fachada na sombra dos prédios vizinhos às 6h30");
+    await page.locator("#e-hour").fill("9");
+    assert.equal(await page.locator("#e-f-agora").innerText(), "Sol direto na fachada às 9h00");
   });
 });

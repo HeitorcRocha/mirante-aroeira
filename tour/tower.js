@@ -120,38 +120,42 @@ export function facadeNormal(facade) {
 
 /**
  * A fachada que olha para o azimute dado recebe sol direto? Vale quando o sol
- * está acima do horizonte e à frente do plano da fachada. Não considera a
- * sombra de vizinhos nem a da laje de cima sobre a própria varanda.
+ * está acima do horizonte e à frente do plano da fachada. Com horizon, o sol
+ * também precisa estar acima do que há em volta (prédios, árvores, morros:
+ * ver tour/unitsun.js). Não considera a laje de cima sobre a própria varanda.
  * @param {number} azimuth  para onde a fachada olha
  * @param {{ azimuth: number, elevation: number }} sun  de sunPosition()
+ * @param {(azimuth: number) => number} [horizon]  altura do horizonte em graus
  */
-export function facadeSunlit(azimuth, sun) {
+export function facadeSunlit(azimuth, sun, horizon) {
   if (!(sun.elevation > 0)) return false;
+  if (horizon && sun.elevation <= horizon(sun.azimuth)) return false;
   return Math.cos(((sun.azimuth - azimuth) * Math.PI) / 180) > 1e-9;
 }
 
-export function unitSunlit(tower, unit, sun) {
-  return facadeSunlit(unitAzimuth(tower, unit), sun);
+export function unitSunlit(tower, unit, sun, horizon) {
+  return facadeSunlit(unitAzimuth(tower, unit), sun, horizon);
 }
 
 /**
  * Horas de sol direto numa fachada ao longo do dia 15 do mês, somadas na
  * grade do slider (de 5h a 19h, de meia em meia hora): cada marca com sol
- * conta como meia hora.
+ * conta como meia hora. Com horizon, desconta as marcas em que o sol está
+ * atrás do que há em volta.
  */
-export function facadeSunHours(azimuth, month, latitude) {
+export function facadeSunHours(azimuth, month, latitude, horizon) {
   let n = 0;
   const steps = Math.round((SUN_GRID.max - SUN_GRID.min) / SUN_GRID.step);
   for (let i = 0; i <= steps; i++) {
     const hour = SUN_GRID.min + i * SUN_GRID.step;
     const sun = latitude === undefined ? sunPosition({ month, hour }) : sunPosition({ month, hour, latitude });
-    if (facadeSunlit(azimuth, sun)) n++;
+    if (facadeSunlit(azimuth, sun, horizon)) n++;
   }
   return n * SUN_GRID.step;
 }
 
-export function unitSunHours(tower, unit, month) {
-  return facadeSunHours(unitAzimuth(tower, unit), month);
+export function unitSunHours(tower, unit, month, horizon) {
+  return facadeSunHours(unitAzimuth(tower, unit), month, undefined, horizon);
 }
 
 /* -------------------------------------------------------------- contagem -- */

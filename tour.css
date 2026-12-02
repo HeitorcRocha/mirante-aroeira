@@ -151,6 +151,8 @@ button, input, select { font: inherit; color: inherit; }
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sc-3);
 }
 .panel__area { color: var(--sc-accent); font-family: var(--sc-font-text); font-size: var(--sc-t-sm); font-weight: 500; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.panel__unit { margin: 0; color: var(--sc-ink-soft, var(--sc-ink)); font-size: var(--sc-t-sm); line-height: 1.45; }
+.panel__unit strong { color: var(--sc-ink); font-weight: 600; }
 
 /* .seg é o mesmo grupo de dois botões do .mode, sem o papel de "modo" (o
    teclado da cena só vale com o foco no .mode, ver tour.js) */

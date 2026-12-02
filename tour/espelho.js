@@ -21,10 +21,11 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { plans, fmtArea } from "../data/plans.js";
 import { tower } from "../data/tower.js";
 import {
-  buildTower, buildSite, checkTower, countUnits, planOf, planAzimuth, facadeNormal, facadeAzimuth,
+  buildTower, buildSite, checkTower, countUnits, planOf, facadeNormal, facadeAzimuth,
   unitCardinal, unitSunlit, unitSunHours, unitLabel, balconyEye, stackedUnit, STATUS_LABEL, SUN_GRID,
 } from "./tower.js";
 import { sunPosition, sunDirection, cardinal, formatHour, MONTHS } from "./sun.js";
+import { unitHorizon, horizonAt } from "./unitsun.js";
 import {
   clamp, lerp, ease, cssVar, reduceMotion, coarsePointer,
   skyColor, sunColor, sunStrength, daylight, needleAngle, fillMonths, describeSun,
@@ -1028,12 +1029,16 @@ function start() {
   function paintFichaSun() {
     const u = unitById.get(state.selected);
     if (!u) return;
-    const hours = unitSunHours(tower, u, state.month);
+    // o que tapa o sol em volta da unidade (prédios, árvores, morros), conforme o andar
+    const profile = unitHorizon(tower, plans, u);
+    const horizon = profile ? (az) => horizonAt(profile, az) : undefined;
+    const hours = unitSunHours(tower, u, state.month, horizon);
     const mes = MONTHS[state.month - 1];
     ui.fSol.textContent = hours > 0 ? `${formatHour(hours)} de sol direto em ${mes}` : `Sem sol direto em ${mes}`;
     const hora = formatHour(state.hour);
-    ui.fAgora.textContent = unitSunlit(tower, u, sunNow)
+    ui.fAgora.textContent = unitSunlit(tower, u, sunNow, horizon)
       ? `Sol direto na fachada às ${hora}`
+      : unitSunlit(tower, u, sunNow) ? `Fachada na sombra dos prédios vizinhos às ${hora}`
       : sunNow.elevation > 0 ? `Fachada na sombra às ${hora}` : `Sol abaixo do horizonte às ${hora}`;
   }
 
@@ -1045,7 +1050,7 @@ function start() {
     document.title = u ? `Apartamento ${u.id} · Espelho de vendas · ${BRAND}` : `Espelho de vendas · ${BRAND}`;
     if (!u) return;
     const plan = planOf(u, plans);
-    const card = unitCardinal(tower, u), noTour = cardinal(planAzimuth(plan));
+    const card = unitCardinal(tower, u);
     ui.fNum.textContent = `Apartamento ${u.id}`;
     ui.fStatus.dataset.status = u.status;
     ui.fStatus.textContent = "";
@@ -1054,16 +1059,16 @@ function start() {
     ui.fArea.textContent = fmtArea(plan.area);
     ui.fAndar.textContent = `${u.floor}º de ${tower.floors}`;
     ui.fVaranda.textContent = `Varanda a ${card}`;
-    ui.fTour.href = `tour.html?planta=${encodeURIComponent(plan.id)}`;
-    ui.fTour.setAttribute("aria-label", `Entrar no tour 3D: ${plan.title}`);
+    // o tour abre nesta unidade: varanda virada para a fachada dela, planta espelhada se for o caso e o sol dela
+    ui.fTour.href = `tour.html?planta=${encodeURIComponent(plan.id)}&unidade=${u.id}`;
+    ui.fTour.setAttribute("aria-label", `Entrar no tour 3D do apartamento ${u.id}: ${plan.title}`);
     const sold = u.status === "vendida";
     ui.fVisita.hidden = sold;                       // unidade vendida não oferece visita
     ui.fVisita.href = `index.html?planta=${encodeURIComponent(plan.id)}#visita`;
     ui.fVisita.setAttribute("aria-label", `Agendar visita: apartamento ${u.id}, ${plan.title}`);
     const notes = [];
     if (sold) notes.push("Unidade vendida: não há visita para ela. O tour mostra a mesma planta.");
-    if (card !== noTour) notes.push(`O tour mostra a planta-tipo, com a varanda a ${noTour}; nesta unidade ela fica a ${card}.`);
-    notes.push("As horas de sol somam as marcas do controle (5h a 19h) e não contam a sombra de vizinhos.");
+    notes.push("As horas de sol somam as marcas do controle (5h a 19h) e descontam a sombra dos prédios ao redor, que são ilustrativos.");
     ui.fNota.textContent = notes.join(" ");
     paintFichaSun();
   }
